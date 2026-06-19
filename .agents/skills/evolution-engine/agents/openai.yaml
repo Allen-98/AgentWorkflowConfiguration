@@ -1,0 +1,3 @@
+interface:
+  display_name: "演进引擎"
+  short_description: "将纠偏信号整理成提案"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "产品规格构建器"
+  short_description: "通过通用需求访谈生成可开发的 Product-Spec.md。"
+  default_prompt: "使用 $product-spec-builder 访谈我的新产品或功能，并生成可开发的 Product-Spec.md。"

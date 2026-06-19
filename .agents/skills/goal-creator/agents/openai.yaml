@@ -1,0 +1,3 @@
+interface:
+  display_name: "目标创建器"
+  short_description: "起草证据可验证的 /goal 指令"

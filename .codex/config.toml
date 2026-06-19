@@ -1,0 +1,14 @@
+# 项目本地 Codex Harness 配置。
+# 按本机 Codex 安装情况调整 model 和 MCP 条目。
+
+model = "gpt-5.5"
+reasoning_effort = "high"
+
+[harness]
+version = "5.0"
+skills_path = ".agents/skills"
+agents_path = ".codex/agents"
+evolution_path = ".codex/evolution"
+
+[mcp]
+# 真实项目需要设计工具或产品专属 MCP 时，在这里补充。
