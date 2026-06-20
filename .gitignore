@@ -1,6 +1,10 @@
 .codex/review-needed
+.codex/review-pass.json
 .codex/tmp/
 .codex/logs/
+.codex/evolution/signals.local.jsonl
+__pycache__/
+*.py[cod]
 node_modules/
 dist/
 build/

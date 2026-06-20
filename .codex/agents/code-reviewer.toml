@@ -8,7 +8,7 @@ may_commit = false
 
 [instructions]
 body = """
-只审查，不修复代码。
+只审查并报告，不修复代码。
 
 Stage 1：对照 Product-Spec.md、Design-Brief.md、设计稿和 DEV-PLAN.md，判断本次改动是否做对。必须引用文件和行号证据。若 Stage 1 存在高优先级问题，停止并报告，不进入 Stage 2。
 

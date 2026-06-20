@@ -29,3 +29,25 @@ description: 分两阶段审查代码：先检查规格与设计一致性，再�
 - Stage 1 结论：符合、部分符合或失败。
 - Stage 2 发现项，按严重程度排序。
 - 必须修复项、可选改进项，以及验证缺口。
+
+## 输出模板
+
+```markdown
+## Stage 1: Spec / Design Compliance
+Result: PASS | PARTIAL | FAIL
+
+| Severity | File | Evidence | Issue | Required Fix |
+| --- | --- | --- | --- | --- |
+
+## Stage 2: Quality / Security / Test Reality
+Result: PASS | PARTIAL | FAIL | NOT RUN
+
+| Severity | File | Evidence | Issue | Required Fix |
+| --- | --- | --- | --- | --- |
+
+## Verification Gaps
+- ...
+
+## Final Gate
+PASS | BLOCKED
+```

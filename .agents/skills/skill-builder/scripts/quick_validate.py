@@ -7,9 +7,26 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
-
 MAX_SKILL_NAME_LENGTH = 64
+ALLOWED_PROPERTIES = {"name", "description"}
+
+
+def parse_frontmatter(frontmatter_text):
+    frontmatter = {}
+    for index, line in enumerate(frontmatter_text.splitlines(), 1):
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise ValueError(f"Invalid frontmatter line {index}: {line}")
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if not key:
+            raise ValueError(f"Empty frontmatter key on line {index}")
+        if not value:
+            raise ValueError(f"Empty value for '{key}' on line {index}")
+        frontmatter[key] = value
+    return frontmatter
 
 
 def validate_skill(skill_path):
@@ -20,7 +37,7 @@ def validate_skill(skill_path):
     if not skill_md.exists():
         return False, "SKILL.md not found"
 
-    content = skill_md.read_text()
+    content = skill_md.read_text(encoding="utf-8")
     if not content.startswith("---"):
         return False, "No YAML frontmatter found"
 
@@ -31,17 +48,13 @@ def validate_skill(skill_path):
     frontmatter_text = match.group(1)
 
     try:
-        frontmatter = yaml.safe_load(frontmatter_text)
-        if not isinstance(frontmatter, dict):
-            return False, "Frontmatter must be a YAML dictionary"
-    except yaml.YAMLError as e:
-        return False, f"Invalid YAML in frontmatter: {e}"
+        frontmatter = parse_frontmatter(frontmatter_text)
+    except ValueError as e:
+        return False, f"Invalid frontmatter: {e}"
 
-    allowed_properties = {"name", "description", "license", "allowed-tools", "metadata"}
-
-    unexpected_keys = set(frontmatter.keys()) - allowed_properties
+    unexpected_keys = set(frontmatter.keys()) - ALLOWED_PROPERTIES
     if unexpected_keys:
-        allowed = ", ".join(sorted(allowed_properties))
+        allowed = ", ".join(sorted(ALLOWED_PROPERTIES))
         unexpected = ", ".join(sorted(unexpected_keys))
         return (
             False,

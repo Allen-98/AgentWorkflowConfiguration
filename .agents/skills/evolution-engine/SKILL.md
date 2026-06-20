@@ -1,6 +1,6 @@
 ---
 name: evolution-engine
-description: 将 .codex/evolution/signals.jsonl 中的纠偏信号整理成需要用户批准的 harness 演进提案。用于会话开始、用户反复纠正之后，或规则/技能显得陈旧、重复、缺失时。
+description: 将 .codex/evolution/signals.local.jsonl 或兼容旧队列中的纠偏信号整理成需要用户批准的 harness 演进提案。用于会话开始、用户反复纠正之后，或规则/技能显得陈旧、重复、缺失时。
 ---
 
 # 演进引擎
@@ -9,13 +9,14 @@ description: 将 .codex/evolution/signals.jsonl 中的纠偏信号整理成需�
 
 ## 何时使用
 
-当 `.codex/evolution/signals.jsonl` 中存在待处理信号、用户要求改进工作流，或重复失败表明某条规则缺失/陈旧时使用此技能。
+当 `.codex/evolution/signals.local.jsonl` 或兼容旧队列 `.codex/evolution/signals.jsonl` 中存在待处理信号、用户要求改进工作流，或重复失败表明某条规则缺失/陈旧时使用此技能。
 
 不要直接应用变更。所有提案都需要用户批准。
 
 ## 必要输入
 
-- `.codex/evolution/signals.jsonl`
+- `.codex/evolution/signals.local.jsonl`（本地原始反馈，优先）
+- `.codex/evolution/signals.jsonl`（兼容旧队列或脱敏样例）
 - `.codex/evolution/proposals.md`
 - `AGENTS.md`
 - Relevant `.agents/skills/*/SKILL.md`

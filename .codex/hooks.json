@@ -5,31 +5,31 @@
       "event": "PreToolUse",
       "tool": "shell",
       "matcher": "git commit|npm run dev|pnpm dev|yarn dev",
-      "run": ".codex/hooks/pre-tool-shell.sh"
+      "run": "python .codex/hooks/harness_hooks.py pre-tool-shell"
     },
     {
       "event": "PostToolUse",
       "tool": "shell",
       "matcher": "git commit",
-      "run": ".codex/hooks/auto-push.sh"
+      "run": "python .codex/hooks/harness_hooks.py auto-push"
     },
     {
       "event": "Stop",
-      "run": ".codex/hooks/stop-gate.sh"
+      "run": "python .codex/hooks/harness_hooks.py stop-gate"
     },
     {
       "event": "PostToolUse",
       "tool": "edit",
       "matcher": "write|edit|apply_patch",
-      "run": ".codex/hooks/mark-review-needed.sh"
+      "run": "python .codex/hooks/harness_hooks.py mark-review-needed"
     },
     {
       "event": "UserPromptSubmit",
-      "run": ".codex/hooks/detect-feedback-signal.sh"
+      "run": "python .codex/hooks/harness_hooks.py detect-feedback-signal"
     },
     {
       "event": "SessionStart",
-      "run": ".codex/hooks/check-evolution.sh"
+      "run": "python .codex/hooks/harness_hooks.py check-evolution"
     }
   ]
 }

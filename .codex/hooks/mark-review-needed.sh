@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mkdir -p .codex
-printf '%s\n' "review-required $(date -u +%Y-%m-%dT%H:%M:%SZ)" > .codex/review-needed
+script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$script_dir/harness_hooks.py" mark-review-needed "$@"
+fi
+exec python "$script_dir/harness_hooks.py" mark-review-needed "$@"

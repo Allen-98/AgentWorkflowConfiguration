@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Cross-platform Codex Harness hook runner."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import platform
+import re
+import signal
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+REVIEW_FLAG = ROOT / ".codex" / "review-needed"
+REVIEW_PASS = ROOT / ".codex" / "review-pass.json"
+LOCAL_SIGNAL_QUEUE = ROOT / ".codex" / "evolution" / "signals.local.jsonl"
+LEGACY_SIGNAL_QUEUE = ROOT / ".codex" / "evolution" / "signals.jsonl"
+PROTECTED_BRANCHES = {"", "main", "master", "release", "production"}
+DEV_PORTS = (3000, 4173, 5173, 5174)
+FEEDBACK_RE = re.compile(
+    r"wrong|not like this|you missed|forgot|again|incorrect|"
+    r"搞错|不是这样|又忘|不对|漏了|错误",
+    re.IGNORECASE,
+)
+
+REVIEW_PATH_PREFIXES = (
+    ".agents/skills/",
+    ".codex/agents/",
+    ".codex/hooks/",
+)
+REVIEW_EXACT_PATHS = {
+    "AGENTS.md",
+    ".codex/config.toml",
+    ".codex/hooks.json",
+    ".codex/EVOLUTION.md",
+}
+REVIEW_EXTENSIONS = {
+    ".py",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".cs",
+    ".sh",
+    ".ps1",
+    ".cmd",
+    ".bat",
+    ".md",
+    ".json",
+    ".jsonl",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".xml",
+    ".html",
+    ".css",
+    ".scss",
+    ".sql",
+    ".uxml",
+    ".uss",
+    ".shader",
+    ".asmdef",
+}
+
+
+def rel(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT)).replace("\\", "/")
+    except ValueError:
+        return str(path).replace("\\", "/")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run(command: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        cwd=ROOT,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
+        check=check,
+    )
+
+
+def git_capture(*args: str) -> str:
+    return run(["git", *args], capture=True).stdout
+
+
+def inside_git_worktree() -> bool:
+    result = run(["git", "rev-parse", "--is-inside-work-tree"], check=False, capture=True)
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def python_syntax_check() -> None:
+    if not inside_git_worktree():
+        return
+    files = [line for line in git_capture("ls-files", "*.py").splitlines() if line]
+    if not files:
+        print("pre-tool-shell: no tracked Python files to syntax-check.")
+        return
+    failed: list[str] = []
+    for item in files:
+        path = ROOT / item
+        try:
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as exc:
+            failed.append(f"{item}:{exc.lineno}:{exc.offset}: {exc.msg}")
+    if failed:
+        print("pre-tool-shell: Python syntax check failed:")
+        for message in failed:
+            print(f"  {message}")
+        raise SystemExit(1)
+    print(f"pre-tool-shell: Python syntax check passed ({len(files)} files).")
+
+
+def node_build_check() -> None:
+    package_json = ROOT / "package.json"
+    if not package_json.exists():
+        print("pre-tool-shell: no package.json; skipped Node build check.")
+        return
+    if (ROOT / "pnpm-lock.yaml").exists() and shutil_which("pnpm"):
+        run(["pnpm", "run", "build", "--if-present"])
+    elif shutil_which("npm"):
+        run(["npm", "run", "build", "--if-present"])
+    else:
+        print("pre-tool-shell: package.json found, but npm/pnpm is unavailable.")
+        raise SystemExit(1)
+
+
+def harness_validation_check() -> None:
+    validator = ROOT / ".codex" / "scripts" / "validate_harness.py"
+    if not validator.exists():
+        print("pre-tool-shell: missing .codex/scripts/validate_harness.py.")
+        raise SystemExit(1)
+    run([sys.executable, str(validator)])
+
+
+def shutil_which(name: str) -> str | None:
+    from shutil import which
+
+    return which(name)
+
+
+def pids_for_port(port: int) -> set[int]:
+    if platform.system().lower().startswith("win"):
+        result = run(["netstat", "-ano", "-p", "tcp"], check=False, capture=True)
+        pids: set[int] = set()
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING":
+                local = parts[1]
+                if local.rsplit(":", 1)[-1] == str(port):
+                    try:
+                        pids.add(int(parts[-1]))
+                    except ValueError:
+                        pass
+        return pids
+
+    if shutil_which("lsof"):
+        result = run(["lsof", "-ti", f"tcp:{port}"], check=False, capture=True)
+        return {int(line) for line in result.stdout.splitlines() if line.strip().isdigit()}
+    return set()
+
+
+def process_command_line(pid: int) -> str:
+    if platform.system().lower().startswith("win"):
+        ps = (
+            "Get-CimInstance Win32_Process -Filter "
+            f"\"ProcessId = {pid}\" | Select-Object -ExpandProperty CommandLine"
+        )
+        result = run(["powershell", "-NoProfile", "-Command", ps], check=False, capture=True)
+        return result.stdout.strip()
+
+    cmdline = Path("/proc") / str(pid) / "cmdline"
+    if cmdline.exists():
+        return cmdline.read_bytes().replace(b"\x00", b" ").decode(errors="replace").strip()
+    return ""
+
+
+def is_safe_dev_process(command_line: str) -> bool:
+    normalized_cmd = command_line.replace("\\", "/").lower()
+    normalized_root = str(ROOT).replace("\\", "/").lower()
+    if normalized_root and normalized_root in normalized_cmd:
+        return True
+    dev_tokens = ("npm", "pnpm", "yarn", "vite", "webpack", "next", "react-scripts")
+    return any(token in normalized_cmd for token in dev_tokens)
+
+
+def terminate_pid(pid: int) -> bool:
+    if platform.system().lower().startswith("win"):
+        result = run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture=True)
+        return result.returncode == 0
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def clear_dev_ports(force: bool = False) -> None:
+    for port in DEV_PORTS:
+        pids = pids_for_port(port)
+        if not pids:
+            continue
+        for pid in sorted(pids):
+            command_line = process_command_line(pid)
+            if force or is_safe_dev_process(command_line):
+                ok = terminate_pid(pid)
+                state = "cleared" if ok else "failed"
+                print(f"pre-tool-shell: {state} port {port} pid {pid}.")
+            else:
+                print(
+                    f"pre-tool-shell: skipped port {port} pid {pid}; "
+                    "process is not clearly owned by this project."
+                )
+
+
+def pre_tool_shell(args: argparse.Namespace) -> int:
+    command = os.environ.get("CODEX_COMMAND") or " ".join(args.command)
+    if "git commit" in command:
+        python_syntax_check()
+        harness_validation_check()
+        node_build_check()
+    elif any(token in command for token in ("npm run dev", "pnpm dev", "yarn dev")):
+        clear_dev_ports(force=args.force_clear_ports or os.environ.get("CODEX_FORCE_CLEAR_PORTS") == "1")
+    return 0
+
+
+def auto_push(_: argparse.Namespace) -> int:
+    if not inside_git_worktree():
+        return 0
+    if os.environ.get("CODEX_AUTO_PUSH") != "1":
+        print("auto-push skipped: set CODEX_AUTO_PUSH=1 to enable automatic remote push.")
+        return 0
+    branch = git_capture("branch", "--show-current").strip()
+    if branch in PROTECTED_BRANCHES:
+        print(f"auto-push skipped: protected or unknown branch: {branch or 'unknown'}")
+        return 0
+    remote = run(["git", "remote", "get-url", "origin"], check=False, capture=True)
+    if remote.returncode != 0:
+        print("auto-push skipped: origin remote is not configured.")
+        return 0
+    run(["git", "push", "origin", branch])
+    return 0
+
+
+def changed_paths() -> list[str]:
+    if not inside_git_worktree():
+        return []
+    output = git_capture("status", "--porcelain=v1", "-uall")
+    paths: list[str] = []
+    for line in output.splitlines():
+        if not line or len(line) < 4:
+            continue
+        path = line[3:]
+        if " -> " in path:
+            path = path.rsplit(" -> ", 1)[-1]
+        path = path.strip('"').replace("\\", "/")
+        if path in {rel(REVIEW_FLAG), rel(REVIEW_PASS)}:
+            continue
+        paths.append(path)
+    return paths
+
+
+def is_review_relevant(path: str) -> bool:
+    normalized = path.replace("\\", "/")
+    if normalized in REVIEW_EXACT_PATHS:
+        return True
+    if any(normalized.startswith(prefix) for prefix in REVIEW_PATH_PREFIXES):
+        return True
+    return Path(normalized).suffix.lower() in REVIEW_EXTENSIONS
+
+
+def review_relevant_paths() -> list[str]:
+    return sorted({path for path in changed_paths() if is_review_relevant(path)})
+
+
+def changed_files_hash(paths: list[str]) -> str:
+    digest = hashlib.sha256()
+    for item in sorted(paths):
+        path = ROOT / item
+        digest.update(item.encode("utf-8"))
+        digest.update(b"\0")
+        if path.exists() and path.is_file():
+            digest.update(path.read_bytes())
+        else:
+            digest.update(b"<missing>")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def load_review_pass() -> tuple[bool, str, dict[str, object] | None]:
+    if not REVIEW_PASS.exists():
+        return False, f"missing {rel(REVIEW_PASS)}", None
+    try:
+        data = json.loads(REVIEW_PASS.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        return False, f"invalid JSON in {rel(REVIEW_PASS)}: {exc}", None
+    if not isinstance(data, dict):
+        return False, f"{rel(REVIEW_PASS)} must contain a JSON object", None
+    return True, "loaded", data
+
+
+def validate_review_pass(paths: list[str]) -> tuple[bool, str]:
+    ok, reason, data = load_review_pass()
+    if not ok or data is None:
+        return False, reason
+    expected_hash = changed_files_hash(paths)
+    actual_hash = str(data.get("changed_files_hash", ""))
+    if actual_hash != expected_hash:
+        return False, f"changed_files_hash mismatch; expected {expected_hash}"
+    if str(data.get("stage1", "")).upper() != "PASS":
+        return False, "stage1 is not PASS"
+    if str(data.get("stage2", "")).upper() != "PASS":
+        return False, "stage2 is not PASS"
+    if not data.get("reviewer"):
+        return False, "reviewer is missing"
+    if not data.get("timestamp"):
+        return False, "timestamp is missing"
+    return True, "review pass is valid"
+
+
+def stop_gate(_: argparse.Namespace) -> int:
+    relevant = review_relevant_paths()
+    if relevant:
+        ok, reason = validate_review_pass(relevant)
+        if ok:
+            return 0
+        print("停止门禁已拦截：存在待审查变更，但没有有效的双 PASS review 记录。")
+        print(f"原因：{reason}")
+        print(f"当前 changed_files_hash：{changed_files_hash(relevant)}")
+        print("待审查路径：")
+        for path in relevant:
+            print(f"- {path}")
+        return 1
+    if REVIEW_FLAG.exists():
+        print(
+            "停止门禁已拦截：存在遗留 review-needed 标记。"
+            f"请确认审查状态后移除 {rel(REVIEW_FLAG)}。"
+        )
+        return 1
+    return 0
+
+
+def mark_review_needed(args: argparse.Namespace) -> int:
+    relevant = review_relevant_paths()
+    if not relevant:
+        print("mark-review-needed: no review-relevant file changes detected.")
+        return 0
+    message = [f"review-required {now_iso()}", "paths:"]
+    message.extend(f"- {path}" for path in relevant)
+    if args.dry_run:
+        print("\n".join(message))
+        print(f"changed_files_hash: {changed_files_hash(relevant)}")
+        return 0
+    REVIEW_FLAG.parent.mkdir(parents=True, exist_ok=True)
+    REVIEW_FLAG.write_text("\n".join(message) + "\n", encoding="utf-8")
+    if REVIEW_PASS.exists():
+        REVIEW_PASS.unlink()
+    print(f"mark-review-needed: wrote {rel(REVIEW_FLAG)} for {len(relevant)} changed path(s).")
+    return 0
+
+
+def review_status(_: argparse.Namespace) -> int:
+    relevant = review_relevant_paths()
+    if not relevant:
+        print("review-status: no review-relevant changes.")
+        return 0
+    print(f"changed_files_hash: {changed_files_hash(relevant)}")
+    print("review-relevant paths:")
+    for path in relevant:
+        print(f"- {path}")
+    ok, reason = validate_review_pass(relevant)
+    print(f"review-pass: {'valid' if ok else 'invalid'} ({reason})")
+    return 0
+
+
+def read_prompt(args: argparse.Namespace) -> str:
+    if args.prompt is not None:
+        return args.prompt
+    prompt = os.environ.get("CODEX_USER_PROMPT")
+    if prompt:
+        return prompt
+    if not sys.stdin.isatty():
+        return sys.stdin.read()
+    return ""
+
+
+def detect_feedback_signal(args: argparse.Namespace) -> int:
+    prompt = read_prompt(args)
+    if not prompt or not FEEDBACK_RE.search(prompt):
+        return 0
+    LOCAL_SIGNAL_QUEUE.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "timestamp": now_iso(),
+        "source": "user-prompt",
+        "text": prompt,
+        "status": "pending",
+    }
+    if args.dry_run:
+        print(json.dumps(record, ensure_ascii=False))
+        return 0
+    with LOCAL_SIGNAL_QUEUE.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    print(f"detect-feedback-signal: appended local signal to {rel(LOCAL_SIGNAL_QUEUE)}.")
+    return 0
+
+
+def count_lines(path: Path) -> int:
+    if not path.exists() or path.stat().st_size == 0:
+        return 0
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+
+
+def document_status(path: Path) -> str:
+    if not path.exists():
+        return "missing"
+    text = path.read_text(encoding="utf-8").strip()
+    status_lines = [line for line in text.splitlines() if line.startswith("状态：")]
+    if not text or any("空白" in line for line in status_lines):
+        return "blank"
+    return "present"
+
+
+def print_project_status() -> None:
+    docs = {
+        "Product-Spec.md": document_status(ROOT / "Product-Spec.md"),
+        "Design-Brief.md": document_status(ROOT / "Design-Brief.md"),
+        "DEV-PLAN.md": document_status(ROOT / "DEV-PLAN.md"),
+    }
+    tracked_files = 0
+    if inside_git_worktree():
+        tracked_files = len([line for line in git_capture("ls-files").splitlines() if line])
+    summary = ", ".join(f"{name}={state}" for name, state in docs.items())
+    print(f"项目状态检测：{summary}; tracked_files={tracked_files}.")
+    if docs["Product-Spec.md"] != "present":
+        print("项目状态提示：需求文档缺失或仍为空白，优先使用 product-spec-builder。")
+    elif docs["DEV-PLAN.md"] != "present":
+        print("项目状态提示：开发计划缺失或仍为空白，需求接受后使用 dev-planner。")
+
+
+def check_evolution(_: argparse.Namespace) -> int:
+    print_project_status()
+    local_count = count_lines(LOCAL_SIGNAL_QUEUE)
+    legacy_count = count_lines(LEGACY_SIGNAL_QUEUE)
+    if local_count:
+        print(
+            f"进化检查：本地队列有 {local_count} 条待处理信号。"
+            "开始重要工作前，请使用 evolution-runner 和 evolution-engine 消化。"
+        )
+    if legacy_count:
+        print(
+            f"进化检查：tracked 队列有 {legacy_count} 条待处理信号。"
+            "请迁移或清理，避免把原始反馈提交进 Git 历史。"
+        )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run Agent Harness hook actions.")
+    subparsers = parser.add_subparsers(dest="hook", required=True)
+
+    pre = subparsers.add_parser("pre-tool-shell")
+    pre.add_argument("command", nargs="*")
+    pre.add_argument("--force-clear-ports", action="store_true")
+    pre.set_defaults(func=pre_tool_shell)
+
+    subparsers.add_parser("auto-push").set_defaults(func=auto_push)
+    subparsers.add_parser("stop-gate").set_defaults(func=stop_gate)
+    subparsers.add_parser("review-status").set_defaults(func=review_status)
+
+    mark = subparsers.add_parser("mark-review-needed")
+    mark.add_argument("--dry-run", action="store_true")
+    mark.set_defaults(func=mark_review_needed)
+
+    feedback = subparsers.add_parser("detect-feedback-signal")
+    feedback.add_argument("--prompt")
+    feedback.add_argument("--dry-run", action="store_true")
+    feedback.set_defaults(func=detect_feedback_signal)
+
+    subparsers.add_parser("check-evolution").set_defaults(func=check_evolution)
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

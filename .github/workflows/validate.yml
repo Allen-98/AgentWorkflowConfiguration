@@ -1,0 +1,36 @@
+name: validate-harness
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate harness structure
+        run: python .codex/scripts/validate_harness.py
+      - name: Compile Python scripts
+        run: |
+          python -m py_compile \
+            .codex/hooks/harness_hooks.py \
+            .codex/scripts/validate_harness.py \
+            .agents/skills/skill-builder/scripts/generate_openai_yaml.py \
+            .agents/skills/skill-builder/scripts/init_skill.py \
+            .agents/skills/skill-builder/scripts/quick_validate.py
+      - name: Validate skills
+        run: |
+          for skill in .agents/skills/*; do
+            if [ -d "$skill" ]; then
+              python .agents/skills/skill-builder/scripts/quick_validate.py "$skill"
+            fi
+          done
+      - name: Check shell wrappers
+        run: |
+          for script in .codex/hooks/*.sh; do
+            bash -n "$script"
+          done

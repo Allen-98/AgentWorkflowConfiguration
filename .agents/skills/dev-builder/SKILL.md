@@ -29,3 +29,26 @@ description: 构建或修改生产代码，同时保留既有架构、真实行�
 - 变更文件和简要行为摘要。
 - 相关时提供影响面说明和复用决策。
 - 验证证据，以及任何剩余风险或后续事项。
+
+## 输出模板
+
+```markdown
+## Change Summary
+- Files changed:
+- Behavior changed:
+
+## Impact Surface
+- Contracts:
+- Tests:
+- UI:
+- Data:
+- Security / privacy:
+
+## Verification
+- Command:
+- Result:
+- Not run because:
+
+## Residual Risk
+- ...
+```

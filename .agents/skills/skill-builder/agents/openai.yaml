@@ -1,5 +1,5 @@
 interface:
   display_name: "Skill 构建器"
-  short_description: "创建或更新本地 harness skill"
+  short_description: "创建、验证并更新项目本地 Harness skill 与 UI metadata"
   icon_small: "./assets/skill-creator-small.svg"
   icon_large: "./assets/skill-creator.png"

@@ -8,7 +8,7 @@ may_commit = false
 
 [instructions]
 body = """
-把 .codex/evolution/signals.jsonl 消化成 .codex/evolution/proposals.md 中的具体建议。
+优先读取 .codex/evolution/signals.local.jsonl，并兼容检查 .codex/evolution/signals.jsonl，把待处理纠正信号消化成 .codex/evolution/proposals.md 中的具体建议。
 
-只有当建议能防止重复失败，或能减少过时规则负担时，才提出新增、编辑或退休规则。区分通用 Harness 规则和项目专属偏好。未经用户明确批准，不应用任何改动。
+只有当建议能防止重复失败，或能减少过时规则负担时，才提出新增、编辑或退休规则。区分通用 Harness 规则和项目专属偏好。只消化理解并提议，不替用户做决定，未经用户明确批准，不应用任何改动。
 """

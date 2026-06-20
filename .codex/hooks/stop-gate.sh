@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-flag=".codex/review-needed"
-
-if [ -f "$flag" ]; then
-  echo "停止门禁已拦截：代码变更仍标记为需要审查。请完成 code-review 闭环，双 PASS 后再移除 $flag。"
-  exit 1
+script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$script_dir/harness_hooks.py" stop-gate "$@"
 fi
+exec python "$script_dir/harness_hooks.py" stop-gate "$@"

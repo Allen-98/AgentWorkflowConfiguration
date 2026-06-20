@@ -10,6 +10,10 @@
 - 完成必须有证据。没有刚运行的验证命令、审查结论、产物路径或清单证据，就不算完成。
 - 一个 session 尽量只处理一个功能或一个边界清楚的阶段。
 - 规则越少越好，但要更准。已经过时、重复、或不再防止真实失败的规则要退休。
+- 文档重读。每个 Phase 和 Task 开始时重读 Spec、计划、设计稿的原文，不凭记忆干活。
+- 迭代即同步。任何变更先改文档再动代码，上游变了主动检查下游，只提醒不自动改。
+- 记忆分层。通用规律进规则文件，项目专属偏好进用户记忆，两边不混。
+- 项目状态检测。启动时输出文档和代码存在状态提示，主控据此路由到当前该干的环节。
 
 ## 本地 Skill 注册表
 
@@ -39,6 +43,27 @@
 - 发布前使用 `release-builder`。
 - 当用户要求把整个阶段交给自驱执行时，使用 `goal-creator`；最终 `/goal` 必须由用户发送。
 
+
+
+## 工作流程
+
+1. 描述想法。告诉主 Agent 你想做什么，它通过追问把模糊想法逼成清楚的需求。
+2. 生成需求文档。`product-spec-builder` 输出 `Product-Spec.md`，地基问题不过关，不解锁细节。
+3. 设计规范，可选。`design-brief-builder` 把高级感、简洁这类感受翻译成具体设计决策，输出 `Design-Brief.md`。
+4. 设计图制作，可选。design-maker 通过设计工具 MCP 生成全部页面和状态变体。
+5. 开发计划。`dev-planner` 必要时检索或验证技术选型，按依赖拆 Phase，输出 `DEV-PLAN.md`。
+6. 项目开发。`dev-builder` 按 Phase 开发，每个环节先规划再执行，证据说话。
+7. 进入审查闭环。spawn `code-reviewer` 做两阶段审查，Stage 1 查做对没有，Stage 2 查做好没有。
+8. 根据审查结果修复。审查失败转 `dev-builder` 或 `bug-fixer`，修完重审，循环到双过。
+9. 提交推送。双过后原子提交；hook 在非保护分支且远端存在时推送。
+10. Phase 验证。四步走收尾，审查、测试完整性、编译、功能测试，全程附证据。
+11. 整段自驱。goal-creator 写好指令，把一整个 Phase 交给 /goal 自己跑完。
+12. 迭代修改。中途提新需求，先更新文档再动代码，上游变更主动核查下游。
+13. 构建发布。`release-builder` 打包部署，隐私审计是绝对底线。
+14. 经验沉淀。你的纠正会被捕捉成本地信号，下次 session 提醒消化成建议，你拍板生效。
+
+
+
 ## 通用执行模式
 
 开工前：
@@ -60,7 +85,7 @@
 - 附上刚运行的验证命令和输出。
 - 代码变更后 spawn `code-reviewer` 做两阶段审查。
 - 审查失败后修复，并从 Stage 1 重新开始审查。
-- 只有构建/测试证据和审查都通过后才能提交。
+- 只有构建/测试证据、审查双 PASS，以及匹配当前变更 hash 的本地 `.codex/review-pass.json` 都存在后才能提交。
 
 ## Sub-Agent 策略
 
@@ -69,7 +94,9 @@
 - `code-reviewer`：独立审查员。只报告问题，不修复代码。
 - `evolution-runner`：独立规则消化者。只提出建议，未经批准不应用更改。
 
-临时执行型 sub-agent 可用于隔离的实现切片，但它们不能再 spawn 子 agent、不能 commit、不能 push，也不能拥有审查闭环。
+Sub-Agent 隔离。每次 spawn 用全新实例，主 Agent 提供完整上下文，不继承 session 历史。
+
+临时执行型 sub-agent 可用于隔离的实现切片，但它们不能再 spawn 子 agent、不能 commit、不能 push，审查闭环和提交始终由主 Agent 控制。
 
 ## 审查闭环
 
@@ -91,7 +118,9 @@ Stage 2 检查「做得好不好」：
 
 ## 进化机制
 
-纠正信号写入 `.codex/evolution/signals.jsonl`。session 启动时，如果存在待处理信号，通过 `evolution-runner` 使用 `evolution-engine` 消化。
+- 进化确认。所有进化建议逐条问过你才执行，全盘否定就连信号一起删，绝不背着你改规则。
+
+纠正信号默认写入本地忽略的 `.codex/evolution/signals.local.jsonl`。session 启动时，如果存在待处理信号，通过 `evolution-runner` 使用 `evolution-engine` 消化；提交前不要把原始反馈原文写入 Git 历史。
 
 `.codex/evolution/proposals.md` 中的所有建议都必须得到用户明确批准后才能改文件。通用经验可以更新 skill 或 `AGENTS.md`；项目专属偏好不能污染 Harness。
 
@@ -99,5 +128,6 @@ Stage 2 检查「做得好不好」：
 
 - 一个清晰功能或修复对应一个 commit。
 - 没有新鲜验证证据，不提交。
+- 自动 push 默认关闭；只有显式设置 `CODEX_AUTO_PUSH=1` 时，hook 才允许推送非保护分支。
 - 保护分支不自动 push。
 - 绝不回退无关的用户改动。
