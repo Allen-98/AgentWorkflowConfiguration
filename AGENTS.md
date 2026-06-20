@@ -14,6 +14,7 @@
 - 迭代即同步。任何变更先改文档再动代码，上游变了主动检查下游，只提醒不自动改。
 - 记忆分层。通用规律进规则文件，项目专属偏好进用户记忆，两边不混。
 - 项目状态检测。启动时输出文档和代码存在状态提示，主控据此路由到当前该干的环节。
+- 技术栈中立。Harness 只沉淀通用 AI 开发流程、门禁和审查边界；Unity、Web、后端等项目专属覆盖留到迁移后的业务仓库中补充。
 
 ## 本地 Skill 注册表
 
@@ -55,7 +56,7 @@
 6. 项目开发。`dev-builder` 按 Phase 开发，每个环节先规划再执行，证据说话。
 7. 进入审查闭环。spawn `code-reviewer` 做两阶段审查，Stage 1 查做对没有，Stage 2 查做好没有。
 8. 根据审查结果修复。审查失败转 `dev-builder` 或 `bug-fixer`，修完重审，循环到双过。
-9. 提交推送。双过后原子提交；hook 在非保护分支且远端存在时推送。
+9. 提交推送。双过后原子提交；只有显式启用 `CODEX_AUTO_PUSH=1` 时，hook 才会在非保护分支且远端存在时推送。
 10. Phase 验证。四步走收尾，审查、测试完整性、编译、功能测试，全程附证据。
 11. 整段自驱。goal-creator 写好指令，把一整个 Phase 交给 /goal 自己跑完。
 12. 迭代修改。中途提新需求，先更新文档再动代码，上游变更主动核查下游。
@@ -120,7 +121,7 @@ Stage 2 检查「做得好不好」：
 
 - 进化确认。所有进化建议逐条问过你才执行，全盘否定就连信号一起删，绝不背着你改规则。
 
-纠正信号默认写入本地忽略的 `.codex/evolution/signals.local.jsonl`。session 启动时，如果存在待处理信号，通过 `evolution-runner` 使用 `evolution-engine` 消化；提交前不要把原始反馈原文写入 Git 历史。
+纠正信号默认以脱敏元数据写入本地忽略的 `.codex/evolution/signals.local.jsonl`。只有显式设置 `CODEX_STORE_RAW_SIGNALS=1` 时才保存完整 prompt。session 启动时，如果存在待处理信号，通过 `evolution-runner` 使用 `evolution-engine` 消化；提交前不要把原始反馈原文写入 Git 历史。
 
 `.codex/evolution/proposals.md` 中的所有建议都必须得到用户明确批准后才能改文件。通用经验可以更新 skill 或 `AGENTS.md`；项目专属偏好不能污染 Harness。
 

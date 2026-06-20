@@ -90,6 +90,23 @@ def git_check_ignore(path: str) -> bool:
     return result.returncode == 0
 
 
+def git_tracked_files() -> list[Path]:
+    result = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    files: list[Path] = []
+    for item in result.stdout.split(b"\0"):
+        if item:
+            files.append(ROOT / item.decode("utf-8", errors="replace"))
+    return files
+
+
 def validate_required_files(v: Validation) -> None:
     required = [
         "AGENTS.md",
@@ -198,6 +215,43 @@ def validate_hooks(v: Validation) -> None:
             v.error(f"{rel(script)} missing shebang")
 
 
+def validate_hook_python_command(v: Validation) -> None:
+    try:
+        result = subprocess.run(
+            ["python", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        v.error("hooks.json invokes `python`, but `python` is not available as a Python 3 command")
+        return
+    if result.returncode != 0:
+        v.error("hooks.json invokes `python`, but `python` is not available as a Python 3 command")
+        return
+    version = result.stdout.strip()
+    try:
+        major, minor = (int(part) for part in version.split(".", 1))
+    except ValueError:
+        v.error(f"unable to parse `python` version: {version or result.stderr.strip()}")
+        return
+    if (major, minor) < (3, 8):
+        v.error(f"hooks.json requires `python` to point to Python 3.8+, found {version}")
+        return
+    compile_result = subprocess.run(
+        ["python", "-m", "py_compile", ".codex/hooks/harness_hooks.py"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if compile_result.returncode != 0:
+        v.error(f"`python` cannot compile .codex/hooks/harness_hooks.py: {compile_result.stderr.strip()}")
+
+
 def validate_agents(v: Validation) -> None:
     for path in sorted((ROOT / ".codex" / "agents").glob("*.toml")):
         text = path.read_text(encoding="utf-8")
@@ -228,8 +282,8 @@ def validate_todo_residue(v: Validation) -> None:
         ".agents/skills/skill-builder/scripts/init_skill.py",
         ".codex/scripts/validate_harness.py",
     }
-    for path in ROOT.rglob("*"):
-        if not path.is_file() or ".git" in path.parts:
+    for path in git_tracked_files():
+        if not path.is_file():
             continue
         relative = rel(path)
         if relative in allowed:
@@ -247,6 +301,7 @@ def run_validation() -> Validation:
     validate_skills(v)
     validate_openai_yaml(v)
     validate_hooks(v)
+    validate_hook_python_command(v)
     validate_agents(v)
     validate_runtime_files(v)
     validate_todo_residue(v)

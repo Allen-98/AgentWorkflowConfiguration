@@ -25,48 +25,15 @@ LEGACY_SIGNAL_QUEUE = ROOT / ".codex" / "evolution" / "signals.jsonl"
 PROTECTED_BRANCHES = {"", "main", "master", "release", "production"}
 DEV_PORTS = (3000, 4173, 5173, 5174)
 FEEDBACK_RE = re.compile(
-    r"wrong|not like this|you missed|forgot|again|incorrect|"
+    r"you got (?:this |it )?wrong|this is (?:wrong|incorrect)|"
+    r"not what i asked|not like this|you missed|you forgot|forgot to|incorrect|"
     r"搞错|不是这样|又忘|不对|漏了|错误",
     re.IGNORECASE,
 )
 
-REVIEW_PATH_PREFIXES = (
-    ".agents/skills/",
-    ".codex/agents/",
-    ".codex/hooks/",
-)
-REVIEW_EXACT_PATHS = {
-    "AGENTS.md",
-    ".codex/config.toml",
-    ".codex/hooks.json",
-    ".codex/EVOLUTION.md",
-}
-REVIEW_EXTENSIONS = {
-    ".py",
-    ".js",
-    ".jsx",
-    ".ts",
-    ".tsx",
-    ".cs",
-    ".sh",
-    ".ps1",
-    ".cmd",
-    ".bat",
-    ".md",
-    ".json",
-    ".jsonl",
-    ".toml",
-    ".yaml",
-    ".yml",
-    ".xml",
-    ".html",
-    ".css",
-    ".scss",
-    ".sql",
-    ".uxml",
-    ".uss",
-    ".shader",
-    ".asmdef",
+REVIEW_EXCLUDED_PATHS = {
+    ".codex/review-needed",
+    ".codex/review-pass.json",
 }
 
 
@@ -231,6 +198,7 @@ def pre_tool_shell(args: argparse.Namespace) -> int:
         python_syntax_check()
         harness_validation_check()
         node_build_check()
+        enforce_review_pass_before_commit()
     elif any(token in command for token in ("npm run dev", "pnpm dev", "yarn dev")):
         clear_dev_ports(force=args.force_clear_ports or os.environ.get("CODEX_FORCE_CLEAR_PORTS") == "1")
     return 0
@@ -274,11 +242,7 @@ def changed_paths() -> list[str]:
 
 def is_review_relevant(path: str) -> bool:
     normalized = path.replace("\\", "/")
-    if normalized in REVIEW_EXACT_PATHS:
-        return True
-    if any(normalized.startswith(prefix) for prefix in REVIEW_PATH_PREFIXES):
-        return True
-    return Path(normalized).suffix.lower() in REVIEW_EXTENSIONS
+    return normalized not in REVIEW_EXCLUDED_PATHS
 
 
 def review_relevant_paths() -> list[str]:
@@ -330,18 +294,33 @@ def validate_review_pass(paths: list[str]) -> tuple[bool, str]:
     return True, "review pass is valid"
 
 
+def print_review_block(reason: str, paths: list[str], *, gate: str) -> None:
+    print(f"{gate} 已拦截：存在待审查变更，但没有有效的双 PASS review 记录。")
+    print(f"原因：{reason}")
+    print(f"当前 changed_files_hash：{changed_files_hash(paths)}")
+    print("待审查路径：")
+    for path in paths:
+        print(f"- {path}")
+
+
+def enforce_review_pass_before_commit() -> None:
+    relevant = review_relevant_paths()
+    if not relevant:
+        return
+    ok, reason = validate_review_pass(relevant)
+    if ok:
+        return
+    print_review_block(reason, relevant, gate="提交门禁")
+    raise SystemExit(1)
+
+
 def stop_gate(_: argparse.Namespace) -> int:
     relevant = review_relevant_paths()
     if relevant:
         ok, reason = validate_review_pass(relevant)
         if ok:
             return 0
-        print("停止门禁已拦截：存在待审查变更，但没有有效的双 PASS review 记录。")
-        print(f"原因：{reason}")
-        print(f"当前 changed_files_hash：{changed_files_hash(relevant)}")
-        print("待审查路径：")
-        for path in relevant:
-            print(f"- {path}")
+        print_review_block(reason, relevant, gate="停止门禁")
         return 1
     if REVIEW_FLAG.exists():
         print(
@@ -398,15 +377,24 @@ def read_prompt(args: argparse.Namespace) -> str:
 
 def detect_feedback_signal(args: argparse.Namespace) -> int:
     prompt = read_prompt(args)
-    if not prompt or not FEEDBACK_RE.search(prompt):
+    match = FEEDBACK_RE.search(prompt) if prompt else None
+    if not prompt or not match:
         return 0
     LOCAL_SIGNAL_QUEUE.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "timestamp": now_iso(),
         "source": "user-prompt",
-        "text": prompt,
+        "signal_type": "correction",
+        "matched_signal": match.group(0),
+        "summary": "Correction signal detected; raw prompt omitted by default.",
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "prompt_length": len(prompt),
+        "raw_prompt_stored": False,
         "status": "pending",
     }
+    if os.environ.get("CODEX_STORE_RAW_SIGNALS") == "1":
+        record["text"] = prompt
+        record["raw_prompt_stored"] = True
     if args.dry_run:
         print(json.dumps(record, ensure_ascii=False))
         return 0
@@ -426,10 +414,23 @@ def document_status(path: Path) -> str:
     if not path.exists():
         return "missing"
     text = path.read_text(encoding="utf-8").strip()
-    status_lines = [line for line in text.splitlines() if line.startswith("状态：")]
-    if not text or any("空白" in line for line in status_lines):
+    status_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().lower().startswith("status:") or line.strip().startswith("状态：")
+    ]
+    normalized = "\n".join(status_lines).lower()
+    if not text or "空白" in normalized or "blank" in normalized:
         return "blank"
+    if "draft" in normalized or "草稿" in normalized:
+        return "draft"
+    if "accepted" in normalized or "已接受" in normalized:
+        return "accepted"
     return "present"
+
+
+def document_has_content(state: str) -> bool:
+    return state not in {"missing", "blank"}
 
 
 def print_project_status() -> None:
@@ -443,9 +444,11 @@ def print_project_status() -> None:
         tracked_files = len([line for line in git_capture("ls-files").splitlines() if line])
     summary = ", ".join(f"{name}={state}" for name, state in docs.items())
     print(f"项目状态检测：{summary}; tracked_files={tracked_files}.")
-    if docs["Product-Spec.md"] != "present":
+    if not document_has_content(docs["Product-Spec.md"]):
         print("项目状态提示：需求文档缺失或仍为空白，优先使用 product-spec-builder。")
-    elif docs["DEV-PLAN.md"] != "present":
+    elif docs["Product-Spec.md"] == "draft":
+        print("项目状态提示：需求文档仍为草稿，进入实现前应先接受或明确假设。")
+    elif not document_has_content(docs["DEV-PLAN.md"]):
         print("项目状态提示：开发计划缺失或仍为空白，需求接受后使用 dev-planner。")
 
 

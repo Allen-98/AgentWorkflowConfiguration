@@ -2,6 +2,8 @@
 
 这是一个本地 Agent Harness 5.0 配置仓库，用于规范 Codex/AI coding agent 的工作流。它不是业务应用项目，而是可复制到业务项目中的规则、技能、门禁和审查框架。
 
+本仓库保持技术栈中立：默认只定义通用 AI 开发流程、审查闭环和安全边界。Unity、Web、后端、数据工程等具体项目的构建、测试、文件类型和发布规则，应在迁移到对应业务项目后再补充。
+
 ## 包含什么
 
 - `AGENTS.md`：主控规则，定义文档优先、证据完成、审查闭环和 Git 纪律。
@@ -23,6 +25,8 @@
 
 ## 验证
 
+`.codex/hooks.json` 直接调用 `python`，因此本地 Codex hook 环境必须保证 `python` 命令可用，并指向 Python 3.8+。验证器会检查该命令能否实际编译 hook runner；hook runner 内部会继续使用当前解释器运行验证脚本。
+
 本仓库应在提交前运行：
 
 ```powershell
@@ -31,11 +35,11 @@ python -m py_compile .codex\hooks\harness_hooks.py .codex\scripts\validate_harne
 python .codex\hooks\harness_hooks.py pre-tool-shell "git commit -m test"
 ```
 
-CI 会运行同等的结构检查、Python 语法检查和 shell wrapper 语法检查。
+CI 会运行同等的结构检查、Python 语法检查、shell wrapper 语法检查和 hook runner smoke test。
 
 ## Review Gate
 
-`mark-review-needed` 会根据 Git diff 找出需要审查的文件，并输出 `changed_files_hash`：
+`mark-review-needed` 会根据 Git diff 找出需要审查的文件，并输出 `changed_files_hash`。为了保持框架通用，默认所有 Git 可见变更都需要审查；具体项目如果有生成物或特定文件要排除，应在迁移项目中显式调整：
 
 ```powershell
 python .codex\hooks\harness_hooks.py mark-review-needed --dry-run
@@ -56,6 +60,8 @@ python .codex\hooks\harness_hooks.py review-status
 
 `.codex/review-pass.json` 是本地门禁文件，已被 `.gitignore` 忽略，不提交。
 
+`Stop` 和 `git commit` 前都会校验当前变更 hash 是否匹配该 review pass。这个机制是 Codex hook 层门禁；团队级强约束仍应结合 Git pre-commit、CI required check 或分支保护。
+
 ## Auto Push
 
 自动 push 默认关闭。只有设置环境变量后才会推送非保护分支：
@@ -68,7 +74,9 @@ $env:CODEX_AUTO_PUSH = "1"
 
 ## 隐私
 
-原始纠偏信号写入 `.codex/evolution/signals.local.jsonl`，该文件已被忽略，不提交。`.codex/evolution/signals.jsonl` 只用于兼容旧队列或脱敏样例，必须保持空白或确认无私密原文。
+纠偏信号写入 `.codex/evolution/signals.local.jsonl`，该文件已被忽略，不提交。默认只保存信号类型、匹配词、长度和 hash，不保存完整 prompt。只有显式设置 `CODEX_STORE_RAW_SIGNALS=1` 时，才会把原始 prompt 写入本地队列。
+
+`.codex/evolution/signals.jsonl` 只用于兼容旧队列或脱敏样例，必须保持空白或确认无私密原文。
 
 ## 迁移到业务项目
 
@@ -80,4 +88,4 @@ $env:CODEX_AUTO_PUSH = "1"
 - `.gitattributes`
 - `.gitignore` 中与 `.codex`、缓存、环境变量相关的规则
 
-迁移后先运行 `python .codex\scripts\validate_harness.py`，再根据业务技术栈补充构建、测试和发布命令。
+迁移后先运行 `python .codex\scripts\validate_harness.py`，再根据业务技术栈补充构建、测试、文件排除和发布命令。

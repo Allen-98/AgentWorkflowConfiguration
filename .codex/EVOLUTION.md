@@ -4,7 +4,7 @@ Harness 只能通过用户批准的建议进化，不能静默改规则。
 
 ## 输入
 
-- `.codex/evolution/signals.local.jsonl`：从用户反馈或 agent 自我报告中捕捉到的本地纠正信号。该文件可能包含原文反馈，不应提交。
+- `.codex/evolution/signals.local.jsonl`：从用户反馈或 agent 自我报告中捕捉到的本地纠正信号。默认只保存脱敏元数据；只有显式设置 `CODEX_STORE_RAW_SIGNALS=1` 时才可能包含原文反馈。该文件不应提交。
 - `.codex/evolution/signals.jsonl`：兼容旧队列或脱敏样例，提交前必须确认不含私密原文。
 - 当前规则文件：`AGENTS.md`、`.agents/skills/*/SKILL.md`、`.codex/hooks.json`、`.codex/agents/*.toml`。
 
@@ -29,7 +29,7 @@ Harness 只能通过用户批准的建议进化，不能静默改规则。
 Type: add | edit | retire | new-skill
 Target: <文件或 skill>
 Signal evidence:
-- <原始信号摘录或摘要>
+- <信号摘要或脱敏元数据；不要粘贴私密原文>
 
 Suggested change:
 - <具体规则改动>

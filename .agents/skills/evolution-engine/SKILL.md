@@ -15,7 +15,7 @@ description: 将 .codex/evolution/signals.local.jsonl 或兼容旧队列中的�
 
 ## 必要输入
 
-- `.codex/evolution/signals.local.jsonl`（本地原始反馈，优先）
+- `.codex/evolution/signals.local.jsonl`（本地纠偏信号，默认是脱敏元数据）
 - `.codex/evolution/signals.jsonl`（兼容旧队列或脱敏样例）
 - `.codex/evolution/proposals.md`
 - `AGENTS.md`
@@ -30,12 +30,13 @@ description: 将 .codex/evolution/signals.local.jsonl 或兼容旧队列中的�
 - 将可复用的一般行为放入 `AGENTS.md` 或技能；将仅属于项目的事实放入项目文档，而不是框架。
 - 规则可以双向调整：添加有用约束，也可以退役过时或重复的约束。
 - 保留用户决策权。每个提案在编辑文件前都要请求批准。
+- 如果信号中没有原始 `text` 字段，只能基于摘要、hash、时间和当前可见上下文提出提案；不要编造用户原话。
 
 ## 验收标准
 
 演进提案满足以下条件时才可接受：
 
-- 引用触发提案的信号或纠正。
+- 引用触发提案的信号、摘要或脱敏证据。
 - 指明精确目标文件或技能。
 - 说明变更类型是 add、edit、retire 还是 new-skill。
 - 解释它能防止的失败，或能降低的规则负担。
