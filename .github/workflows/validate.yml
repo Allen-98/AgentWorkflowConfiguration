@@ -34,3 +34,11 @@ jobs:
           for script in .codex/hooks/*.sh; do
             bash -n "$script"
           done
+      - name: Smoke test hook runner
+        run: |
+          python .codex/hooks/harness_hooks.py check-evolution
+          python .codex/hooks/harness_hooks.py review-status
+          python .codex/hooks/harness_hooks.py stop-gate
+          python .codex/hooks/harness_hooks.py auto-push
+          python .codex/hooks/harness_hooks.py detect-feedback-signal --prompt "you missed the review gate" --dry-run
+          python .codex/hooks/harness_hooks.py pre-tool-shell "git commit -m smoke"
