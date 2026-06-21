@@ -19,6 +19,7 @@ jobs:
           python -m py_compile \
             .codex/hooks/harness_hooks.py \
             .codex/scripts/validate_harness.py \
+            .codex/scripts/test_harness_hooks.py \
             .agents/skills/skill-builder/scripts/generate_openai_yaml.py \
             .agents/skills/skill-builder/scripts/init_skill.py \
             .agents/skills/skill-builder/scripts/quick_validate.py
@@ -42,3 +43,5 @@ jobs:
           python .codex/hooks/harness_hooks.py auto-push
           python .codex/hooks/harness_hooks.py detect-feedback-signal --prompt "you missed the review gate" --dry-run
           python .codex/hooks/harness_hooks.py pre-tool-shell "git commit -m smoke"
+      - name: Test review gate behavior
+        run: python .codex/scripts/test_harness_hooks.py
