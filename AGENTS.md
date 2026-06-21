@@ -86,7 +86,7 @@
 - 附上刚运行的验证命令和输出。
 - 代码变更后 spawn `code-reviewer` 做两阶段审查。
 - 审查失败后修复，并从 Stage 1 重新开始审查。
-- 只有构建/测试证据、审查双 PASS，以及匹配 staged/index 变更 hash 的本地 `.codex/review-pass.json` 都存在后才能提交；提交前不得留下未 staged 的待审查变更。
+- 只有构建/测试证据、审查双 PASS、匹配 staged/index 变更 hash 的本地 `.codex/review-pass.json`、审查报告 hash 和验证命令都存在后才能提交；提交前不得留下未 staged 的待审查变更。
 
 ## Sub-Agent 策略
 

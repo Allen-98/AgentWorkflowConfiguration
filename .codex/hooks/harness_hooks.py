@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REVIEW_FLAG = ROOT / ".codex" / "review-needed"
 REVIEW_PASS = ROOT / ".codex" / "review-pass.json"
+REVIEW_PASS_SCHEMA_VERSION = 2
 LOCAL_SIGNAL_QUEUE = ROOT / ".codex" / "evolution" / "signals.local.jsonl"
 LEGACY_SIGNAL_QUEUE = ROOT / ".codex" / "evolution" / "signals.jsonl"
 PROTECTED_BRANCHES = {"", "main", "master", "release", "production"}
@@ -50,6 +52,21 @@ def rel(path: Path) -> str:
         return str(path.relative_to(ROOT)).replace("\\", "/")
     except ValueError:
         return str(path).replace("\\", "/")
+
+
+def repo_path(path_text: str) -> tuple[Path | None, str, str]:
+    normalized = path_text.replace("\\", "/").strip()
+    if not normalized:
+        return None, "", "path is empty"
+    candidate = Path(normalized)
+    if candidate.is_absolute():
+        return None, normalized, "absolute paths are not allowed"
+    resolved = (ROOT / candidate).resolve()
+    try:
+        relative = resolved.relative_to(ROOT.resolve())
+    except ValueError:
+        return None, normalized, "path escapes repository root"
+    return resolved, str(relative).replace("\\", "/"), ""
 
 
 def now_iso() -> str:
@@ -319,20 +336,6 @@ def unstaged_paths() -> list[str]:
     return sorted(path for path in paths if is_review_relevant(path))
 
 
-def changed_files_hash(paths: list[str]) -> str:
-    digest = hashlib.sha256()
-    for item in sorted(paths):
-        path = ROOT / item
-        digest.update(item.encode("utf-8"))
-        digest.update(b"\0")
-        if path.exists() and path.is_file():
-            digest.update(path.read_bytes())
-        else:
-            digest.update(b"<missing>")
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
 def staged_files_hash(changes: list[GitChange]) -> str:
     digest = hashlib.sha256()
     for change in sorted(changes, key=lambda item: (item.path, item.status, item.old_path)):
@@ -351,6 +354,10 @@ def staged_files_hash(changes: list[GitChange]) -> str:
     return digest.hexdigest()
 
 
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def load_review_pass() -> tuple[bool, str, dict[str, object] | None]:
     if not REVIEW_PASS.exists():
         return False, f"missing {rel(REVIEW_PASS)}", None
@@ -367,6 +374,8 @@ def validate_review_pass(expected_hash: str, expected_scope: str) -> tuple[bool,
     ok, reason, data = load_review_pass()
     if not ok or data is None:
         return False, reason
+    if data.get("schema_version") != REVIEW_PASS_SCHEMA_VERSION:
+        return False, f"schema_version is not {REVIEW_PASS_SCHEMA_VERSION}; regenerate review-pass"
     actual_scope = str(data.get("hash_scope", "worktree"))
     if actual_scope != expected_scope:
         return False, f"hash_scope is {actual_scope}; expected {expected_scope}"
@@ -381,6 +390,23 @@ def validate_review_pass(expected_hash: str, expected_scope: str) -> tuple[bool,
         return False, "reviewer is missing"
     if not data.get("timestamp"):
         return False, "timestamp is missing"
+    report_path_value = data.get("review_report_path")
+    if not isinstance(report_path_value, str) or not report_path_value.strip():
+        return False, "review_report_path is missing"
+    report_path, normalized_report_path, path_error = repo_path(report_path_value)
+    if path_error or report_path is None:
+        return False, f"review_report_path invalid: {path_error}"
+    if not report_path.is_file():
+        return False, f"review report is missing: {normalized_report_path}"
+    expected_report_hash = file_sha256(report_path)
+    actual_report_hash = str(data.get("review_report_hash", ""))
+    if actual_report_hash != expected_report_hash:
+        return False, f"review_report_hash mismatch; expected {expected_report_hash}"
+    verification_commands = data.get("verification_commands")
+    if not isinstance(verification_commands, list) or not verification_commands:
+        return False, "verification_commands must be a non-empty list"
+    if not all(isinstance(command, str) and command.strip() for command in verification_commands):
+        return False, "verification_commands must contain only non-empty strings"
     return True, "review pass is valid"
 
 
@@ -484,6 +510,12 @@ def review_status(_: argparse.Namespace) -> int:
             print(f"- {path}")
         ok, reason = validate_review_pass(staged_hash, "staged")
         print(f"review-pass: {'valid' if ok else 'invalid'} ({reason})")
+        print("record-review-pass example:")
+        print(
+            "python .codex/hooks/harness_hooks.py record-review-pass "
+            "--report .codex/reviews/<review>.md --reviewer code-reviewer "
+            "--verification \"python .codex/scripts/validate_harness.py\""
+        )
     if unstaged:
         print("unstaged_or_untracked review-relevant paths:")
         for path in unstaged:
@@ -513,6 +545,50 @@ def clear_review_state_if_clean() -> None:
             path.unlink()
 
 
+def record_review_pass(args: argparse.Namespace) -> int:
+    unstaged = unstaged_paths()
+    if unstaged:
+        print_unstaged_block(unstaged, gate="record-review-pass")
+        return 1
+    staged = staged_changes()
+    if not staged:
+        print("record-review-pass: no staged review-relevant changes.")
+        return 1
+    report_path, normalized_report_path, path_error = repo_path(args.report)
+    if path_error or report_path is None:
+        print(f"record-review-pass: invalid report path: {path_error}")
+        return 1
+    if not report_path.is_file():
+        print(f"record-review-pass: report file does not exist: {normalized_report_path}")
+        return 1
+    verification_commands = [command.strip() for command in args.verification if command.strip()]
+    if not verification_commands:
+        print("record-review-pass: at least one non-empty --verification command is required.")
+        return 1
+    reviewer = args.reviewer.strip()
+    if not reviewer:
+        print("record-review-pass: --reviewer must be non-empty.")
+        return 1
+    data = {
+        "schema_version": REVIEW_PASS_SCHEMA_VERSION,
+        "hash_scope": "staged",
+        "changed_files_hash": staged_files_hash(staged),
+        "stage1": "PASS",
+        "stage2": "PASS",
+        "reviewer": reviewer,
+        "timestamp": now_iso(),
+        "review_report_path": normalized_report_path,
+        "review_report_hash": file_sha256(report_path),
+        "verification_commands": verification_commands,
+    }
+    REVIEW_PASS.parent.mkdir(parents=True, exist_ok=True)
+    REVIEW_PASS.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if REVIEW_FLAG.exists():
+        REVIEW_FLAG.unlink()
+    print(f"record-review-pass: wrote {rel(REVIEW_PASS)} for staged hash {data['changed_files_hash']}.")
+    return 0
+
+
 def read_prompt(args: argparse.Namespace) -> str:
     if args.prompt is not None:
         return args.prompt
@@ -533,10 +609,10 @@ def detect_feedback_signal(args: argparse.Namespace) -> int:
     record = {
         "timestamp": now_iso(),
         "source": "user-prompt",
+        "signal_id": secrets.token_hex(16),
         "signal_type": "correction",
         "matched_signal": match.group(0),
         "summary": "Correction signal detected; raw prompt omitted by default.",
-        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "prompt_length": len(prompt),
         "raw_prompt_stored": False,
         "status": "pending",
@@ -631,6 +707,12 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("stop-gate").set_defaults(func=stop_gate)
     subparsers.add_parser("review-status").set_defaults(func=review_status)
     subparsers.add_parser("clear-review-state").set_defaults(func=clear_review_state)
+
+    record = subparsers.add_parser("record-review-pass")
+    record.add_argument("--report", required=True)
+    record.add_argument("--reviewer", required=True)
+    record.add_argument("--verification", action="append", required=True)
+    record.set_defaults(func=record_review_pass)
 
     mark = subparsers.add_parser("mark-review-needed")
     mark.add_argument("--dry-run", action="store_true")

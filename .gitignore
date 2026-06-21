@@ -1,5 +1,6 @@
 .codex/review-needed
 .codex/review-pass.json
+.codex/reviews/
 .codex/tmp/
 .codex/logs/
 .codex/evolution/signals.local.jsonl

@@ -267,6 +267,7 @@ def validate_runtime_files(v: Validation) -> None:
     ignored = [
         ".codex/review-needed",
         ".codex/review-pass.json",
+        ".codex/reviews/example.md",
         ".codex/evolution/signals.local.jsonl",
         "__pycache__/x.pyc",
     ]

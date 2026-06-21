@@ -52,18 +52,32 @@ python .codex\hooks\harness_hooks.py review-status
 
 审查双 PASS 后，在本地创建 `.codex/review-pass.json`：
 
+推荐使用命令生成，避免手写 JSON：
+
+```powershell
+python .codex\hooks\harness_hooks.py record-review-pass --report .codex\reviews\2026-06-21-review.md --reviewer code-reviewer --verification "python .codex\scripts\validate_harness.py"
+```
+
+`review_report_path` 指向本地审查报告，建议放在已忽略的 `.codex/reviews/` 下。v2 schema 如下：
+
 ```json
 {
+  "schema_version": 2,
   "hash_scope": "staged",
   "changed_files_hash": "<review-status 输出的 hash>",
   "stage1": "PASS",
   "stage2": "PASS",
   "reviewer": "code-reviewer",
-  "timestamp": "2026-06-20T00:00:00Z"
+  "timestamp": "2026-06-21T00:00:00Z",
+  "review_report_path": ".codex/reviews/2026-06-21-review.md",
+  "review_report_hash": "<审查报告 SHA-256>",
+  "verification_commands": [
+    "python .codex/scripts/validate_harness.py"
+  ]
 }
 ```
 
-`.codex/review-pass.json` 是本地门禁文件，已被 `.gitignore` 忽略，不提交。
+`.codex/review-pass.json` 和 `.codex/reviews/` 是本地门禁证据，已被 `.gitignore` 忽略，不提交。
 
 `Stop` 和 `git commit` 前都会校验当前变更 hash 是否匹配该 review pass。这个机制是 Codex hook 层门禁；团队级强约束仍应结合 Git pre-commit、CI required check 或分支保护。
 
@@ -85,7 +99,7 @@ $env:CODEX_AUTO_PUSH = "1"
 
 ## 隐私
 
-纠偏信号写入 `.codex/evolution/signals.local.jsonl`，该文件已被忽略，不提交。默认只保存信号类型、匹配词、长度和 hash，不保存完整 prompt。只有显式设置 `CODEX_STORE_RAW_SIGNALS=1` 时，才会把原始 prompt 写入本地队列。
+纠偏信号写入 `.codex/evolution/signals.local.jsonl`，该文件已被忽略，不提交。默认只保存随机 `signal_id`、信号类型、匹配词和长度，不保存完整 prompt，也不保存 prompt hash。只有显式设置 `CODEX_STORE_RAW_SIGNALS=1` 时，才会把原始 prompt 写入本地队列。
 
 不要在客户项目、公司机密项目或含凭据的会话中启用 `CODEX_STORE_RAW_SIGNALS=1`。
 
