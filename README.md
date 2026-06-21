@@ -20,7 +20,7 @@
 3. 用 `dev-planner` 生成 `DEV-PLAN.md`。
 4. 用 `dev-builder` 或 `bug-fixer` 做实现或修复。
 5. 代码或配置变更后进入 `code-review` / `code-reviewer` 两阶段审查。
-6. 双 PASS 后用 review pass 记录当前变更 hash。
+6. 双 PASS 后用 review pass 记录 staged 变更 hash。
 7. 需要发布时用 `release-builder` 做 artifact 和隐私审计。
 
 ## 验证
@@ -31,7 +31,8 @@
 
 ```powershell
 python .codex\scripts\validate_harness.py
-python -m py_compile .codex\hooks\harness_hooks.py .codex\scripts\validate_harness.py .agents\skills\skill-builder\scripts\generate_openai_yaml.py .agents\skills\skill-builder\scripts\init_skill.py .agents\skills\skill-builder\scripts\quick_validate.py
+python -m py_compile .codex\hooks\harness_hooks.py .codex\scripts\validate_harness.py .codex\scripts\test_harness_hooks.py .agents\skills\skill-builder\scripts\generate_openai_yaml.py .agents\skills\skill-builder\scripts\init_skill.py .agents\skills\skill-builder\scripts\quick_validate.py
+python .codex\scripts\test_harness_hooks.py
 python .codex\hooks\harness_hooks.py pre-tool-shell "git commit -m test"
 ```
 
@@ -39,9 +40,12 @@ CI 会运行同等的结构检查、Python 语法检查、shell wrapper 语法�
 
 ## Review Gate
 
-`mark-review-needed` 会根据 Git diff 找出需要审查的文件，并输出 `changed_files_hash`。为了保持框架通用，默认所有 Git 可见变更都需要审查；具体项目如果有生成物或特定文件要排除，应在迁移项目中显式调整：
+`mark-review-needed` 会根据 Git diff 找出需要审查的文件。为了保持框架通用，默认所有 Git 可见变更都需要审查；具体项目如果有生成物或特定文件要排除，应在迁移项目中显式调整。
+
+提交门禁采用 staged-only 策略：review pass 证明的是即将进入 commit 的 staged/index 内容。提交前如果存在未 staged 或 untracked 的待审查变更，hook 会阻止提交，要求先 stage、stash 或移除这些变更。
 
 ```powershell
+git add <paths>
 python .codex\hooks\harness_hooks.py mark-review-needed --dry-run
 python .codex\hooks\harness_hooks.py review-status
 ```
@@ -50,6 +54,7 @@ python .codex\hooks\harness_hooks.py review-status
 
 ```json
 {
+  "hash_scope": "staged",
   "changed_files_hash": "<review-status 输出的 hash>",
   "stage1": "PASS",
   "stage2": "PASS",
@@ -61,6 +66,12 @@ python .codex\hooks\harness_hooks.py review-status
 `.codex/review-pass.json` 是本地门禁文件，已被 `.gitignore` 忽略，不提交。
 
 `Stop` 和 `git commit` 前都会校验当前变更 hash 是否匹配该 review pass。这个机制是 Codex hook 层门禁；团队级强约束仍应结合 Git pre-commit、CI required check 或分支保护。
+
+提交成功后，post-commit hook 会在工作区没有待审查变更时自动清理本地 `.codex/review-needed` 和 `.codex/review-pass.json`。也可以手动运行：
+
+```powershell
+python .codex\hooks\harness_hooks.py clear-review-state
+```
 
 ## Auto Push
 
@@ -75,6 +86,8 @@ $env:CODEX_AUTO_PUSH = "1"
 ## 隐私
 
 纠偏信号写入 `.codex/evolution/signals.local.jsonl`，该文件已被忽略，不提交。默认只保存信号类型、匹配词、长度和 hash，不保存完整 prompt。只有显式设置 `CODEX_STORE_RAW_SIGNALS=1` 时，才会把原始 prompt 写入本地队列。
+
+不要在客户项目、公司机密项目或含凭据的会话中启用 `CODEX_STORE_RAW_SIGNALS=1`。
 
 `.codex/evolution/signals.jsonl` 只用于兼容旧队列或脱敏样例，必须保持空白或确认无私密原文。
 

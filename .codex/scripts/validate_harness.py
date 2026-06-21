@@ -114,6 +114,7 @@ def validate_required_files(v: Validation) -> None:
         ".codex/EVOLUTION.md",
         ".codex/hooks.json",
         ".codex/hooks/harness_hooks.py",
+        ".codex/scripts/test_harness_hooks.py",
         ".codex/agents/code-reviewer.toml",
         ".codex/agents/evolution-runner.toml",
         "README.md",

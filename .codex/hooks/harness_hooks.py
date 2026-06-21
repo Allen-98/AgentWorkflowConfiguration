@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -37,6 +38,13 @@ REVIEW_EXCLUDED_PATHS = {
 }
 
 
+@dataclass(frozen=True)
+class GitChange:
+    status: str
+    path: str
+    old_path: str = ""
+
+
 def rel(path: Path) -> str:
     try:
         return str(path.relative_to(ROOT)).replace("\\", "/")
@@ -61,6 +69,16 @@ def run(command: list[str], *, check: bool = True, capture: bool = False) -> sub
 
 def git_capture(*args: str) -> str:
     return run(["git", *args], capture=True).stdout
+
+
+def git_bytes(*args: str, check: bool = True) -> bytes:
+    return subprocess.run(
+        ["git", *args],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=check,
+    ).stdout
 
 
 def inside_git_worktree() -> bool:
@@ -157,8 +175,11 @@ def process_command_line(pid: int) -> str:
 def is_safe_dev_process(command_line: str) -> bool:
     normalized_cmd = command_line.replace("\\", "/").lower()
     normalized_root = str(ROOT).replace("\\", "/").lower()
-    if normalized_root and normalized_root in normalized_cmd:
-        return True
+    return bool(normalized_root and normalized_root in normalized_cmd)
+
+
+def looks_like_dev_process(command_line: str) -> bool:
+    normalized_cmd = command_line.replace("\\", "/").lower()
     dev_tokens = ("npm", "pnpm", "yarn", "vite", "webpack", "next", "react-scripts")
     return any(token in normalized_cmd for token in dev_tokens)
 
@@ -181,7 +202,7 @@ def clear_dev_ports(force: bool = False) -> None:
             continue
         for pid in sorted(pids):
             command_line = process_command_line(pid)
-            if force or is_safe_dev_process(command_line):
+            if is_safe_dev_process(command_line) or (force and looks_like_dev_process(command_line)):
                 ok = terminate_pid(pid)
                 state = "cleared" if ok else "failed"
                 print(f"pre-tool-shell: {state} port {port} pid {pid}.")
@@ -207,6 +228,7 @@ def pre_tool_shell(args: argparse.Namespace) -> int:
 def auto_push(_: argparse.Namespace) -> int:
     if not inside_git_worktree():
         return 0
+    clear_review_state_if_clean()
     if os.environ.get("CODEX_AUTO_PUSH") != "1":
         print("auto-push skipped: set CODEX_AUTO_PUSH=1 to enable automatic remote push.")
         return 0
@@ -222,6 +244,14 @@ def auto_push(_: argparse.Namespace) -> int:
     return 0
 
 
+def normalize_git_path(path: str) -> str:
+    return path.strip('"').replace("\\", "/")
+
+
+def split_z(output: str) -> list[str]:
+    return [item for item in output.split("\0") if item]
+
+
 def changed_paths() -> list[str]:
     if not inside_git_worktree():
         return []
@@ -233,8 +263,8 @@ def changed_paths() -> list[str]:
         path = line[3:]
         if " -> " in path:
             path = path.rsplit(" -> ", 1)[-1]
-        path = path.strip('"').replace("\\", "/")
-        if path in {rel(REVIEW_FLAG), rel(REVIEW_PASS)}:
+        path = normalize_git_path(path)
+        if path in REVIEW_EXCLUDED_PATHS:
             continue
         paths.append(path)
     return paths
@@ -247,6 +277,46 @@ def is_review_relevant(path: str) -> bool:
 
 def review_relevant_paths() -> list[str]:
     return sorted({path for path in changed_paths() if is_review_relevant(path)})
+
+
+def parse_name_status_z(output: str) -> list[GitChange]:
+    tokens = split_z(output)
+    changes: list[GitChange] = []
+    index = 0
+    while index < len(tokens):
+        raw_status = tokens[index]
+        index += 1
+        status = raw_status[0]
+        if status in {"R", "C"} and index + 1 < len(tokens):
+            old_path = normalize_git_path(tokens[index])
+            new_path = normalize_git_path(tokens[index + 1])
+            index += 2
+            changes.append(GitChange(status=status, path=new_path, old_path=old_path))
+        elif index < len(tokens):
+            path = normalize_git_path(tokens[index])
+            index += 1
+            changes.append(GitChange(status=status, path=path))
+    return changes
+
+
+def staged_changes() -> list[GitChange]:
+    if not inside_git_worktree():
+        return []
+    output = git_capture("diff", "--cached", "--name-status", "-z")
+    return [change for change in parse_name_status_z(output) if is_review_relevant(change.path)]
+
+
+def staged_paths() -> list[str]:
+    return sorted({change.path for change in staged_changes()})
+
+
+def unstaged_paths() -> list[str]:
+    if not inside_git_worktree():
+        return []
+    modified = split_z(git_capture("diff", "--name-only", "-z"))
+    untracked = split_z(git_capture("ls-files", "--others", "--exclude-standard", "-z"))
+    paths = {normalize_git_path(path) for path in [*modified, *untracked]}
+    return sorted(path for path in paths if is_review_relevant(path))
 
 
 def changed_files_hash(paths: list[str]) -> str:
@@ -263,6 +333,24 @@ def changed_files_hash(paths: list[str]) -> str:
     return digest.hexdigest()
 
 
+def staged_files_hash(changes: list[GitChange]) -> str:
+    digest = hashlib.sha256()
+    for change in sorted(changes, key=lambda item: (item.path, item.status, item.old_path)):
+        digest.update(change.status.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(change.path.encode("utf-8"))
+        digest.update(b"\0")
+        if change.old_path:
+            digest.update(change.old_path.encode("utf-8"))
+        digest.update(b"\0")
+        if change.status == "D":
+            digest.update(b"<deleted>")
+        else:
+            digest.update(git_bytes("show", f":{change.path}"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def load_review_pass() -> tuple[bool, str, dict[str, object] | None]:
     if not REVIEW_PASS.exists():
         return False, f"missing {rel(REVIEW_PASS)}", None
@@ -275,11 +363,13 @@ def load_review_pass() -> tuple[bool, str, dict[str, object] | None]:
     return True, "loaded", data
 
 
-def validate_review_pass(paths: list[str]) -> tuple[bool, str]:
+def validate_review_pass(expected_hash: str, expected_scope: str) -> tuple[bool, str]:
     ok, reason, data = load_review_pass()
     if not ok or data is None:
         return False, reason
-    expected_hash = changed_files_hash(paths)
+    actual_scope = str(data.get("hash_scope", "worktree"))
+    if actual_scope != expected_scope:
+        return False, f"hash_scope is {actual_scope}; expected {expected_scope}"
     actual_hash = str(data.get("changed_files_hash", ""))
     if actual_hash != expected_hash:
         return False, f"changed_files_hash mismatch; expected {expected_hash}"
@@ -294,33 +384,52 @@ def validate_review_pass(paths: list[str]) -> tuple[bool, str]:
     return True, "review pass is valid"
 
 
-def print_review_block(reason: str, paths: list[str], *, gate: str) -> None:
+def print_review_block(reason: str, paths: list[str], *, gate: str, changed_hash: str = "") -> None:
     print(f"{gate} 已拦截：存在待审查变更，但没有有效的双 PASS review 记录。")
     print(f"原因：{reason}")
-    print(f"当前 changed_files_hash：{changed_files_hash(paths)}")
+    if changed_hash:
+        print(f"当前 changed_files_hash：{changed_hash}")
     print("待审查路径：")
     for path in paths:
         print(f"- {path}")
 
 
+def print_unstaged_block(paths: list[str], *, gate: str) -> None:
+    print(f"{gate} 已拦截：存在未 staged 的待审查变更。")
+    print("请先 stage 这些变更并重新生成 staged review-pass，或 stash/移除它们。")
+    print("未 staged / untracked 路径：")
+    for path in paths:
+        print(f"- {path}")
+
+
 def enforce_review_pass_before_commit() -> None:
-    relevant = review_relevant_paths()
-    if not relevant:
+    unstaged = unstaged_paths()
+    if unstaged:
+        print_unstaged_block(unstaged, gate="提交门禁")
+        raise SystemExit(1)
+    staged = staged_changes()
+    if not staged:
         return
-    ok, reason = validate_review_pass(relevant)
+    staged_hash = staged_files_hash(staged)
+    ok, reason = validate_review_pass(staged_hash, "staged")
     if ok:
         return
-    print_review_block(reason, relevant, gate="提交门禁")
+    print_review_block(reason, staged_paths(), gate="提交门禁", changed_hash=staged_hash)
     raise SystemExit(1)
 
 
 def stop_gate(_: argparse.Namespace) -> int:
-    relevant = review_relevant_paths()
-    if relevant:
-        ok, reason = validate_review_pass(relevant)
+    unstaged = unstaged_paths()
+    if unstaged:
+        print_unstaged_block(unstaged, gate="停止门禁")
+        return 1
+    staged = staged_changes()
+    if staged:
+        staged_hash = staged_files_hash(staged)
+        ok, reason = validate_review_pass(staged_hash, "staged")
         if ok:
             return 0
-        print_review_block(reason, relevant, gate="停止门禁")
+        print_review_block(reason, staged_paths(), gate="停止门禁", changed_hash=staged_hash)
         return 1
     if REVIEW_FLAG.exists():
         print(
@@ -338,9 +447,17 @@ def mark_review_needed(args: argparse.Namespace) -> int:
         return 0
     message = [f"review-required {now_iso()}", "paths:"]
     message.extend(f"- {path}" for path in relevant)
+    staged = staged_changes()
+    unstaged = unstaged_paths()
     if args.dry_run:
         print("\n".join(message))
-        print(f"changed_files_hash: {changed_files_hash(relevant)}")
+        if staged:
+            print(f"hash_scope: staged")
+            print(f"changed_files_hash: {staged_files_hash(staged)}")
+        if unstaged:
+            print("unstaged_or_untracked_paths:")
+            for path in unstaged:
+                print(f"- {path}")
         return 0
     REVIEW_FLAG.parent.mkdir(parents=True, exist_ok=True)
     REVIEW_FLAG.write_text("\n".join(message) + "\n", encoding="utf-8")
@@ -351,17 +468,49 @@ def mark_review_needed(args: argparse.Namespace) -> int:
 
 
 def review_status(_: argparse.Namespace) -> int:
-    relevant = review_relevant_paths()
-    if not relevant:
+    staged = staged_changes()
+    unstaged = unstaged_paths()
+    if not staged and not unstaged:
         print("review-status: no review-relevant changes.")
+        if REVIEW_FLAG.exists() or REVIEW_PASS.exists():
+            print("review-status: stale local review state exists; run clear-review-state to remove it.")
         return 0
-    print(f"changed_files_hash: {changed_files_hash(relevant)}")
-    print("review-relevant paths:")
-    for path in relevant:
-        print(f"- {path}")
-    ok, reason = validate_review_pass(relevant)
-    print(f"review-pass: {'valid' if ok else 'invalid'} ({reason})")
+    if staged:
+        staged_hash = staged_files_hash(staged)
+        print("hash_scope: staged")
+        print(f"changed_files_hash: {staged_hash}")
+        print("staged review-relevant paths:")
+        for path in staged_paths():
+            print(f"- {path}")
+        ok, reason = validate_review_pass(staged_hash, "staged")
+        print(f"review-pass: {'valid' if ok else 'invalid'} ({reason})")
+    if unstaged:
+        print("unstaged_or_untracked review-relevant paths:")
+        for path in unstaged:
+            print(f"- {path}")
+        print("review-pass: not checked until these paths are staged or removed.")
     return 0
+
+
+def clear_review_state(_: argparse.Namespace | None = None) -> int:
+    removed: list[str] = []
+    for path in (REVIEW_FLAG, REVIEW_PASS):
+        if path.exists():
+            path.unlink()
+            removed.append(rel(path))
+    if removed:
+        print("clear-review-state: removed " + ", ".join(removed))
+    else:
+        print("clear-review-state: no local review state to remove.")
+    return 0
+
+
+def clear_review_state_if_clean() -> None:
+    if review_relevant_paths() or staged_changes() or unstaged_paths():
+        return
+    for path in (REVIEW_FLAG, REVIEW_PASS):
+        if path.exists():
+            path.unlink()
 
 
 def read_prompt(args: argparse.Namespace) -> str:
@@ -481,6 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("auto-push").set_defaults(func=auto_push)
     subparsers.add_parser("stop-gate").set_defaults(func=stop_gate)
     subparsers.add_parser("review-status").set_defaults(func=review_status)
+    subparsers.add_parser("clear-review-state").set_defaults(func=clear_review_state)
 
     mark = subparsers.add_parser("mark-review-needed")
     mark.add_argument("--dry-run", action="store_true")
