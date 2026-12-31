@@ -670,11 +670,11 @@ def print_project_status() -> None:
     summary = ", ".join(f"{name}={state}" for name, state in docs.items())
     print(f"项目状态检测：{summary}; tracked_files={tracked_files}.")
     if not document_has_content(docs["Product-Spec.md"]):
-        print("项目状态提示：需求文档缺失或仍为空白，优先使用 product-spec-builder。")
+        print("新增或调整产品需求时用 product-spec-builder。独立修复、审查、发布或配置维护可直接按任务处理。")
     elif docs["Product-Spec.md"] == "draft":
         print("项目状态提示：需求文档仍为草稿，进入实现前应先接受或明确假设。")
     elif not document_has_content(docs["DEV-PLAN.md"]):
-        print("项目状态提示：开发计划缺失或仍为空白，需求接受后使用 dev-planner。")
+        print("如需规划实现，需求接受后使用 dev-planner。")
 
 
 def check_evolution(_: argparse.Namespace) -> int:

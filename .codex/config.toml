@@ -10,5 +10,8 @@ skills_path = ".agents/skills"
 agents_path = ".codex/agents"
 evolution_path = ".codex/evolution"
 
-[mcp]
-# 真实项目需要设计工具或产品专属 MCP 时，在这里补充。
+# 按需取消下面三行注释，并将示例地址替换为实际服务地址。
+# 先用 codex mcp list 核对注册，再决定是否启用。不要提交凭据。
+# [mcp_servers.design]
+# url = "https://design.example.invalid/mcp"
+# enabled = false
