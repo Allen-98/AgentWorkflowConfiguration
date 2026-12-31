@@ -260,6 +260,19 @@ def test_feedback_signal_uses_signal_id(repo: Path) -> None:
     assert data["raw_prompt_stored"] is False
 
 
+def test_blank_templates_allow_maintenance(repo: Path) -> None:
+    write(repo / "Product-Spec.md", "状态：空白\n")
+    write(repo / "DEV-PLAN.md", "状态：空白\n")
+    initial = hook(repo, "check-evolution").stdout
+    assert "product-spec-builder" in initial and "独立修复" in initial
+    assert "dev-planner" not in initial
+    write(repo / "Product-Spec.md", "状态：已接受\n")
+    planned = hook(repo, "check-evolution").stdout
+    assert "dev-planner" in planned and "product-spec-builder" not in planned
+    write(repo / "DEV-PLAN.md", "状态：已接受\n")
+    assert "dev-planner" not in hook(repo, "check-evolution").stdout
+
+
 def main() -> int:
     tests = [
         test_dirty_without_review_pass,
@@ -275,6 +288,7 @@ def main() -> int:
         test_clear_stale_review_state,
         test_dev_process_safety,
         test_feedback_signal_uses_signal_id,
+        test_blank_templates_allow_maintenance,
     ]
     for test in tests:
         with_repo(test)
